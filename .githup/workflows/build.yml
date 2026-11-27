@@ -1,0 +1,140 @@
+name: Build OrangeFox j7y17lte
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - name: Disk ac + swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache /usr/local/share/boost
+          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          df -h /
+
+      - name: Git ayari
+        run: |
+          git config --global user.name "builder"
+          git config --global user.email "builder@example.com"
+
+      - name: OrangeFox derle
+        run: |
+          # OrangeFox R12.1 (fox_12.1) - Samsung Galaxy J7 Pro (SM-J730F / j7y17lte)
+          # Ubuntu 20.04/22.04, 60GB+ bos alan, 8GB+ RAM (16GB onerilir)
+          set -e
+          
+          BRANCH_NUM="12.1"
+          FOX_DIR="$HOME/fox_$BRANCH_NUM"
+          TREE_URL="https://github.com/HassanSardar/twrp_device_samsung_j7y17lte"
+          DEV="$FOX_DIR/device/samsung/j7y17lte"
+          
+          # 0) Paketler
+          sudo apt update
+          sudo apt install -y git curl python3 python-is-python3 bc bison build-essential \
+            ccache flex g++-multilib gcc-multilib libncurses5 libssl-dev lib32z1-dev \
+            libxml2-utils zip unzip zlib1g-dev openjdk-11-jdk repo rsync lz4 xz-utils
+          
+          # 1) OrangeFox 12.1 kaynagi
+          mkdir -p "$FOX_DIR"
+          if [ ! -d "$FOX_DIR/.repo" ]; then
+            [ -d ~/OrangeFox_sync ] || git clone https://gitlab.com/OrangeFox/sync.git ~/OrangeFox_sync
+            (cd ~/OrangeFox_sync && ./orangefox_sync.sh --branch "$BRANCH_NUM" --path "$FOX_DIR")
+          fi
+          
+          # 2) Device tree
+          [ -d "$DEV" ] || git clone "$TREE_URL" "$DEV"
+          cd "$DEV"
+          
+          # 3) omni -> fox
+          for f in omni_j7y17lte.mk twrp_j7y17lte.mk; do
+            [ -f "$f" ] && git mv "$f" fox_j7y17lte.mk && break
+          done
+          sed -i 's/omni_j7y17lte/fox_j7y17lte/g; s/twrp_j7y17lte/fox_j7y17lte/g' fox_j7y17lte.mk
+          sed -i 's#vendor/omni/config/common.mk#vendor/twrp/config/common.mk#' fox_j7y17lte.mk || true
+          
+          cat > AndroidProducts.mk <<'EOF'
+          PRODUCT_MAKEFILES := $(LOCAL_DIR)/fox_j7y17lte.mk
+          COMMON_LUNCH_CHOICES := fox_j7y17lte-eng
+          EOF
+          echo 'add_lunch_combo fox_j7y17lte-eng' > vendorsetup.sh
+          
+          # 4) OrangeFox + ADB ayarlari
+          if ! grep -q "### OrangeFox ###" BoardConfig.mk; then
+          cat >> BoardConfig.mk <<'EOF'
+          
+          ### OrangeFox ###
+          # Ekran 720x1280 (J7 Pro)
+          TARGET_SCREEN_WIDTH := 720
+          TARGET_SCREEN_HEIGHT := 1280
+          OF_SCREEN_H := 1280
+          OF_STATUS_H := 40
+          OF_STATUS_INDENT_LEFT := 20
+          OF_STATUS_INDENT_RIGHT := 20
+          OF_CLOCK_POS := 1
+          OF_ALLOW_DISABLE_NAVBAR := 0
+          
+          # Magisk: kurma/kaldirma, boot patch (su/Magisk kaldirma bunlarla calisir)
+          OF_USE_MAGISKBOOT := 1
+          OF_USE_MAGISKBOOT_FOR_ALL_PATCHES := 1
+          OF_DONT_PATCH_ENCRYPTED_DEVICE := 1
+          OF_NO_TREBLE_COMPATIBILITY_CHECK := 1
+          OF_NO_MIUI_PATCH_WARNING := 1
+          OF_SKIP_ORANGEFOX_PROCESS := 1
+          OF_KEEP_DM_VERITY := 0
+          OF_DISABLE_DM_VERITY_FORCED_ENCRYPTION := 1
+          
+          # Wipe / flash / yedek
+          OF_QUICK_BACKUP_LIST := /boot;/data;
+          OF_ENABLE_LPTOOLS := 0
+          TW_INCLUDE_NTFS_3G := true
+          TW_INCLUDE_FUSE_EXFAT := true
+          TW_EXTRA_LANGUAGES := true
+          TW_DEFAULT_LANGUAGE := tr
+          
+          # Araclar
+          FOX_USE_BASH_SHELL := 1
+          FOX_ASH_IS_BASH := 1
+          FOX_USE_NANO_EDITOR := 1
+          FOX_USE_TAR_BINARY := 1
+          FOX_USE_SED_BINARY := 1
+          FOX_USE_XZ_UTILS := 1
+          FOX_USE_GREP_BINARY := 1
+          FOX_REPLACE_BUSYBOX_PS := 1
+          FOX_ENABLE_APP_MANAGER := 1
+          
+          # ADB (recovery'de root shell + adb)
+          TW_EXCLUDE_DEFAULT_USB_INIT := false
+          PRODUCT_PROPERTY_OVERRIDES += ro.secure=0 ro.adb.secure=0 ro.debuggable=1 persist.sys.usb.config=mtp,adb
+          EOF
+          fi
+          
+          # 5) Derleme
+          cd "$FOX_DIR"
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL=C
+          export FOX_BUILD_DEVICE=j7y17lte
+          set +e
+          source build/envsetup.sh
+          set -e
+          lunch fox_j7y17lte-eng
+          mka adbd recoveryimage -j"$(nproc)"
+          
+          # 6) Samsung icin: SEANDROIDENFORCE + Odin tar
+          OUT="$FOX_DIR/out/target/product/j7y17lte"
+          cd "$OUT"
+          cp recovery.img OrangeFox-j7y17lte.img
+          echo -n "SEANDROIDENFORCE" >> recovery.img
+          tar -H ustar -c recovery.img > OrangeFox-j7y17lte.tar
+          md5sum -t OrangeFox-j7y17lte.tar >> OrangeFox-j7y17lte.tar
+          mv OrangeFox-j7y17lte.tar OrangeFox-j7y17lte.tar.md5
+          echo "HAZIR: $OUT/OrangeFox-j7y17lte.tar.md5 (Odin > AP)"
+
+      - name: Cikti yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-j7y17lte
+          path: |
+            /home/runner/fox_12.1/out/target/product/j7y17lte/OrangeFox-j7y17lte.img
+            /home/runner/fox_12.1/out/target/product/j7y17lte/OrangeFox-j7y17lte.tar.md5
